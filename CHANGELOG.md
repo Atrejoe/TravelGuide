@@ -12,6 +12,9 @@ All notable changes to this project are documented here. The format follows
 - Report a story: every story has a **Report** link to tell the developer it is offensive, wrong or
   otherwise off, with an optional comment. The report carries the story and its source, never your
   location. Google Play asks for this in apps whose stories can be written by AI.
+- In the car (Android Auto) the guide looks further along the way ahead: ten minutes instead of
+  five, on past the end of the roads it knows, and it times a story to start about a minute before
+  you reach its place, so you hear about what's coming rather than what you're passing.
 
 ## [0.8.3] - 2026-11-23
 
