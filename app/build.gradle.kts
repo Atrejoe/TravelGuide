@@ -38,6 +38,9 @@ if (!hasStableSigning) {
 android {
     namespace = "io.github.atrejoe.travelguide"
     compileSdk = 37
+    // Compose 1.13 (BOM 2026.12) compiles against Android 37.1 or later. Only what the app is
+    // compiled against: targetSdk, the runtime behaviour it opts in to, stays 37.
+    compileSdkMinor = 2
 
     defaultConfig {
         applicationId = "io.github.atrejoe.travelguide"
