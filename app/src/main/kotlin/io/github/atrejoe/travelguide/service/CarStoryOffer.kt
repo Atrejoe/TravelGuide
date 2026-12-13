@@ -31,6 +31,11 @@ object CarStoryOffer {
     /** True while the car offers to tell stories. */
     val offered: StateFlow<Boolean> = mutable.asStateFlow()
 
+    private val connected = MutableStateFlow(false)
+
+    /** True while the phone is connected to a car (Android Auto). */
+    val inCar: StateFlow<Boolean> = connected.asStateFlow()
+
     /** This trip's offer was answered, or the guide ran: not offered again until the next trip. */
     private var handled = false
 
@@ -46,13 +51,12 @@ object CarStoryOffer {
     /** Watches the car, navigation and the guide for as long as the app runs. Call on the main thread. */
     fun start(app: TravelGuideApp) {
         this.app = app
-        val inCar = MutableStateFlow(false)
         CarConnection(app).type.observeForever { type ->
-            inCar.value = type != null && type != CarConnection.CONNECTION_TYPE_NOT_CONNECTED
+            connected.value = type != null && type != CarConnection.CONNECTION_TYPE_NOT_CONNECTED
         }
         CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate).launch {
             combine(
-                inCar,
+                connected,
                 NavigationState.status.map { it != null }.distinctUntilChanged(),
                 app.settings.settings.map { it.carNavigationStories }.distinctUntilChanged(),
                 GuideStatus.state.map { it.running }.distinctUntilChanged(),

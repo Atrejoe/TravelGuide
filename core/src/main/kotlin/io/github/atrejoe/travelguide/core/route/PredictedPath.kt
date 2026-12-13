@@ -48,6 +48,24 @@ class PredictedPath(val points: List<GeoPoint>, val source: PathSource = PathSou
 
     val lengthM: Double = points.zipWithNext().sumOf { (a, b) -> GeoMath.distance(a, b) }
 
+    /**
+     * This path carried on straight until it is [lengthM] long, in the direction of its last
+     * [EXTEND_BEARING_M] or so (a road's last few metres may be in a bend). Itself when it is that
+     * long already, or is a single point and so has no direction.
+     */
+    fun extendedTo(lengthM: Double): PredictedPath {
+        if (points.size < 2 || lengthM <= this.lengthM) return this
+        val end = points.last()
+        var from = points[points.size - 2]
+        for (i in points.size - 2 downTo 0) {
+            from = points[i]
+            if (GeoMath.distance(from, end) >= EXTEND_BEARING_M) break
+        }
+        if (GeoMath.distance(from, end) < MIN_BEARING_M) return this
+        val beyond = GeoMath.destination(end, GeoMath.bearing(from, end), lengthM - this.lengthM)
+        return PredictedPath(points + beyond, source)
+    }
+
     fun locate(p: GeoPoint): PathPosition {
         val proj = LocalProjection(start)
         val (px, py) = proj.toXY(p)
@@ -92,5 +110,13 @@ class PredictedPath(val points: List<GeoPoint>, val source: PathSource = PathSou
             travelled += segLen
         }
         return best ?: PathPosition(0.0, hypot(px, py))
+    }
+
+    private companion object {
+        /** How far back from its end a path's direction is taken, to carry it on. */
+        const val EXTEND_BEARING_M = 200.0
+
+        /** A path's end shorter than this has no direction worth following. */
+        const val MIN_BEARING_M = 10.0
     }
 }

@@ -96,6 +96,25 @@ class GuideEngine(
     var walkingPlaces: Boolean = true
 
     /**
+     * True while the phone is connected to a car (Android Auto). Driving, the guide then looks
+     * further along the way ahead and tells about places before you reach them
+     * ([DetailProfile.inCar]).
+     */
+    var inCar: Boolean = false
+
+    private fun profileFor(mode: TravelMode): DetailProfile = DetailProfile.forMode(mode, inCar)
+
+    /**
+     * The way ahead to find and weigh places along: the predicted path, in the car carried on
+     * past the roads we know for as far as the profile looks ahead.
+     */
+    private fun wayAhead(state: MotionState, profile: DetailProfile): PredictedPath {
+        val path = extrapolator.predict(state, profile.lookaheadSeconds)
+        if (!profile.beyondKnownRoad) return path
+        return path.extendedTo(state.speedMps * profile.lookaheadSeconds)
+    }
+
+    /**
      * Told what the guide is fetching, e.g. "Reading about Grote Kerk…", and null when it is done
      * (issue #65).
      */
@@ -276,11 +295,11 @@ class GuideEngine(
         extrapolator.navigation = latest.copy(towardRoute = computed)
     }
 
-    fun profile(): DetailProfile? = motion.state?.let { DetailProfile.forMode(it.mode) }
+    fun profile(): DetailProfile? = motion.state?.let { profileFor(it.mode) }
 
     fun predictedPath(): PredictedPath? {
         val state = motion.state ?: return null
-        return extrapolator.predict(state, DetailProfile.forMode(state.mode).lookaheadSeconds)
+        return extrapolator.predict(state, profileFor(state.mode).lookaheadSeconds)
     }
 
     /**
@@ -297,8 +316,8 @@ class GuideEngine(
         val state = motion.state ?: return placesFetched
         if (quietSince == null) quietSince = nowMillis
         // Further afield when there has been nothing to tell for a while.
-        val profile = DetailProfile.forMode(state.mode).widened(widening(nowMillis))
-        val path = extrapolator.predict(state, profile.lookaheadSeconds)
+        val profile = profileFor(state.mode).widened(widening(nowMillis))
+        val path = wayAhead(state, profile)
         // Search around the middle of the predicted stretch so both near and upcoming places are covered.
         val center = pointAlong(path, minOf(path.lengthM / 2, profile.searchRadiusM * 0.6))
 
@@ -336,7 +355,7 @@ class GuideEngine(
         val source = places ?: return false
         val state = motion.state ?: return false
         if (!walkingPlaces || state.mode != TravelMode.WALKING) return false
-        val path = extrapolator.predict(state, DetailProfile.forMode(state.mode).lookaheadSeconds)
+        val path = extrapolator.predict(state, profileFor(state.mode).lookaheadSeconds)
         val center = pointAlong(path, minOf(path.lengthM / 2, PLACES_AHEAD_M))
         val previous = lastPlacesCenter
         val fresh = previous != null && GeoMath.distance(previous, center) < PLACES_RADIUS_M * 0.5 &&
@@ -441,7 +460,7 @@ class GuideEngine(
      */
     suspend fun nextNarration(nowMillis: Long): Narration? {
         val state = motion.state ?: return null
-        val profile = DetailProfile.forMode(state.mode)
+        val profile = profileFor(state.mode)
         lastNarrationEnd?.let { if (nowMillis - it < profile.minGapSeconds * 1000L) return null }
 
         // Just walked into a town: welcome the listener with its story first.
@@ -483,7 +502,7 @@ class GuideEngine(
     fun widening(nowMillis: Long): Int {
         val state = motion.state ?: return 0
         val since = lastNarrationEnd ?: quietSince ?: return 0
-        val due = since + DetailProfile.forMode(state.mode).minGapSeconds * 1000L
+        val due = since + profileFor(state.mode).minGapSeconds * 1000L
         return ((nowMillis - due) / WIDEN_AFTER_MILLIS).toInt().coerceIn(0, MAX_WIDENING)
     }
 
@@ -493,7 +512,7 @@ class GuideEngine(
      */
     fun waitingFor(nowMillis: Long): String? {
         val state = motion.state ?: return null
-        val profile = DetailProfile.forMode(state.mode)
+        val profile = profileFor(state.mode)
         lastNarrationEnd?.let { end ->
             val left = end + profile.minGapSeconds * 1000L - nowMillis
             if (left > 0) return texts.nextStoryIn(texts.duration(left))
@@ -558,7 +577,7 @@ class GuideEngine(
     suspend fun prefetchArticles(count: Int = PREFETCH_COUNT) {
         if (articles == null) return
         val state = motion.state ?: return
-        val profile = DetailProfile.forMode(state.mode)
+        val profile = profileFor(state.mode)
         val next = rank(state, profile, profile.minScore)
             .sortedByDescending { priority(it, profile) }
             .take(count)
@@ -593,7 +612,7 @@ class GuideEngine(
      */
     fun upcoming(limit: Int = 5): List<UpcomingStory> {
         val state = motion.state ?: return emptyList()
-        val profile = DetailProfile.forMode(state.mode)
+        val profile = profileFor(state.mode)
         return rank(state, profile, profile.minScore)
             .sortedWith(compareBy<Ranked>({ it.etaSeconds ?: Int.MAX_VALUE }, { -it.scored.score }))
             .take(limit)
@@ -604,7 +623,7 @@ class GuideEngine(
 
     /** Untold places worth a story, with when we will pass them. */
     private fun rank(state: MotionState, profile: DetailProfile, minScore: Double): List<Ranked> {
-        val path = extrapolator.predict(state, profile.lookaheadSeconds)
+        val path = wayAhead(state, profile)
         val scorer = PoiScorer(profile, interestWeights)
         val moving = state.speedMps > 0.5 && path.points.size > 1
         return known.values
@@ -621,11 +640,18 @@ class GuideEngine(
             .toList()
     }
 
-    /** 1 for places we reach within a minute, down to 0.5 for those at the end of the look-ahead. */
+    /**
+     * 1 for places we reach within a minute of the profile's lead time, down to 0.5 for those at
+     * the end of the look-ahead. With a lead time (in the car), places we reach sooner than that
+     * count for less, down to 0.5 for one we are passing: its story would end with it behind us.
+     */
     private fun urgency(etaSeconds: Int?, profile: DetailProfile): Double {
-        if (etaSeconds == null || etaSeconds <= 60) return 1.0
+        if (etaSeconds == null) return 1.0
+        val lead = profile.leadSeconds
+        if (etaSeconds < lead) return 0.5 + 0.5 * etaSeconds / lead
+        if (etaSeconds <= lead + 60) return 1.0
         val horizon = (profile.lookaheadSeconds * 1.5).coerceAtLeast(120.0)
-        return (1.0 - 0.5 * (etaSeconds - 60) / horizon).coerceIn(0.5, 1.0)
+        return (1.0 - 0.5 * (etaSeconds - lead - 60) / horizon).coerceIn(0.5, 1.0)
     }
 
     /**

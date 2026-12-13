@@ -271,6 +271,13 @@ class GuideService : LifecycleService(), AudioFocus.Listener {
                     publishUpcoming(now)
                 }
             }
+            // In the car (Android Auto) the guide looks further along the way ahead.
+            launch {
+                CarStoryOffer.inCar.collect { inCar ->
+                    engine.inCar = inCar
+                    publishUpcoming(System.currentTimeMillis())
+                }
+            }
             // Pick up a neural voice once its download finishes.
             launch { app.voiceModels.installed.collect { narratorDirty = true } }
             launch {
